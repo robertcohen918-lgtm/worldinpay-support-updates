@@ -53,8 +53,11 @@ jobs:
           V="${{ needs.check.outputs.version }}"
           R="$GITHUB_REPOSITORY"
           gh release view "v$V" -R "$R" >/dev/null 2>&1 || gh release create "v$V" -R "$R" --draft --title "BotMaster $V" --notes "Download the installer for your device and open it. Installed apps update themselves."
-          cp "dist-app/WorldInPay-Support-Setup-$V.exe" dist-app/WorldInPay-Support-Setup.exe
-          gh release upload "v$V" -R "$R" "dist-app/WorldInPay-Support-Setup-$V.exe" "dist-app/WorldInPay-Support-Setup-$V.exe.blockmap" dist-app/latest.yml dist-app/WorldInPay-Support-Setup.exe --clobber
+          # the installer is called BotMaster-Setup-<version>.exe (older sources: WorldInPay-Support-Setup-...)
+          EXE=$(ls dist-app/*-Setup-$V.exe | head -1)
+          cp "$EXE" dist-app/BotMaster-Setup.exe
+          cp "$EXE" dist-app/WorldInPay-Support-Setup.exe   # old download links keep working
+          gh release upload "v$V" -R "$R" "$EXE" "$EXE.blockmap" dist-app/latest.yml dist-app/BotMaster-Setup.exe dist-app/WorldInPay-Support-Setup.exe --clobber
   mac:
     needs: [check, windows]
     if: needs.check.outputs.build == 'true'
@@ -73,9 +76,10 @@ jobs:
         run: |
           V="${{ needs.check.outputs.version }}"
           R="$GITHUB_REPOSITORY"
-          cp "dist-app/WorldInPay-Support-$V-arm64.dmg" dist-app/WorldInPay-Support-mac-apple-silicon.dmg
-          cp "dist-app/WorldInPay-Support-$V-x64.dmg" dist-app/WorldInPay-Support-mac-intel.dmg
-          gh release upload "v$V" -R "$R" dist-app/WorldInPay-Support-mac-apple-silicon.dmg dist-app/WorldInPay-Support-mac-intel.dmg --clobber
+          ARM=$(ls dist-app/*-$V-arm64.dmg | head -1); X64=$(ls dist-app/*-$V-x64.dmg | head -1)
+          cp "$ARM" dist-app/BotMaster-mac-apple-silicon.dmg; cp "$X64" dist-app/BotMaster-mac-intel.dmg
+          cp "$ARM" dist-app/WorldInPay-Support-mac-apple-silicon.dmg; cp "$X64" dist-app/WorldInPay-Support-mac-intel.dmg
+          gh release upload "v$V" -R "$R" dist-app/BotMaster-mac-apple-silicon.dmg dist-app/BotMaster-mac-intel.dmg dist-app/WorldInPay-Support-mac-apple-silicon.dmg dist-app/WorldInPay-Support-mac-intel.dmg --clobber
   apk:
     # the Android app is a shell around the panel: copy the newest APK forward so the download link keeps working
     needs: [check, windows]
@@ -89,7 +93,7 @@ jobs:
           for tag in $(gh release list -R "$R" --limit 30 --json tagName --jq '.[].tagName'); do
             if gh release download "$tag" -R "$R" -p WorldInPay-Support.apk -O WorldInPay-Support.apk 2>/dev/null; then echo "APK from $tag"; break; fi
           done
-          [ -f WorldInPay-Support.apk ] && gh release upload "v$V" -R "$R" WorldInPay-Support.apk --clobber || echo "no APK found"
+          [ -f WorldInPay-Support.apk ] && cp WorldInPay-Support.apk BotMaster.apk && gh release upload "v$V" -R "$R" WorldInPay-Support.apk BotMaster.apk --clobber || echo "no APK found"
   publish:
     # only when Windows, Mac and Android are all uploaded does the new version go live
     needs: [check, windows, mac, apk]
@@ -100,5 +104,5 @@ jobs:
         run: |
           V=${{ needs.check.outputs.version }}; R=$GITHUB_REPOSITORY
           A=$(gh release view "v$V" -R "$R" --json assets --jq '.assets[].name')
-          for f in "Setup-$V.exe" latest.yml mac-apple-silicon.dmg mac-intel.dmg WorldInPay-Support.apk; do echo "$A" | grep -q "$f" || { echo "::error::missing $f"; exit 1; }; done
+          for f in "Setup-$V.exe" latest.yml BotMaster-Setup.exe BotMaster-mac-apple-silicon.dmg BotMaster-mac-intel.dmg BotMaster.apk; do echo "$A" | grep -q "$f" || { echo "::error::missing $f"; exit 1; }; done
           gh release edit "v$V" -R "$R" --draft=false --latest
