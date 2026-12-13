@@ -1,0 +1,89 @@
+# Builds the BotMaster installers for Windows and Mac and publishes them here.
+# This repository is public, so GitHub Actions minutes are free. The source code
+# stays in the private repository and is read with the SOURCE_TOKEN secret
+# (a read-only token for robertcohen918-lgtm/worldinpay-support).
+# Runs every 30 minutes and builds only when the version in package.json is new.
+name: Build installers
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: build, cancel-in-progress: false }
+env:
+  SOURCE_REPO: robertcohen918-lgtm/worldinpay-support
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - id: v
+        env: { GH_TOKEN: '${{ secrets.SOURCE_TOKEN }}', OWN_TOKEN: '${{ github.token }}' }
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::error::Add the SOURCE_TOKEN secret first"; exit 1; fi
+          V=$(gh api "repos/$SOURCE_REPO/contents/package.json" --jq '.content' | base64 -d | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
+          echo "version=$V" >> $GITHUB_OUTPUT
+          if GH_TOKEN="$OWN_TOKEN" gh release view "v$V" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -q 'Setup-'; then
+            echo "build=false" >> $GITHUB_OUTPUT; echo "v$V is already built"
+          else
+            echo "build=true" >> $GITHUB_OUTPUT; echo "v$V will be built"
+          fi
+  windows:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-latest
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: '${{ env.SOURCE_REPO }}', token: '${{ secrets.SOURCE_TOKEN }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: node scripts/obfuscate.js
+      - run: npx electron-builder --win --publish never
+      - name: Publish
+        shell: bash
+        run: |
+          V="${{ needs.check.outputs.version }}"
+          R="$GITHUB_REPOSITORY"
+          gh release view "v$V" -R "$R" >/dev/null 2>&1 || gh release create "v$V" -R "$R" --latest --title "BotMaster $V" --notes "Download the installer for your device and open it. Installed apps update themselves."
+          cp "dist-app/WorldInPay-Support-Setup-$V.exe" dist-app/WorldInPay-Support-Setup.exe
+          gh release upload "v$V" -R "$R" "dist-app/WorldInPay-Support-Setup-$V.exe" "dist-app/WorldInPay-Support-Setup-$V.exe.blockmap" dist-app/latest.yml dist-app/WorldInPay-Support-Setup.exe --clobber
+  mac:
+    needs: [check, windows]
+    if: needs.check.outputs.build == 'true'
+    continue-on-error: true
+    runs-on: macos-latest
+    env: { GH_TOKEN: '${{ github.token }}', CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: '${{ env.SOURCE_REPO }}', token: '${{ secrets.SOURCE_TOKEN }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: node scripts/obfuscate.js
+      - run: npx electron-builder --mac --publish never
+      - name: Publish
+        run: |
+          V="${{ needs.check.outputs.version }}"
+          R="$GITHUB_REPOSITORY"
+          cp "dist-app/WorldInPay-Support-$V-arm64.dmg" dist-app/WorldInPay-Support-mac-apple-silicon.dmg
+          cp "dist-app/WorldInPay-Support-$V-x64.dmg" dist-app/WorldInPay-Support-mac-intel.dmg
+          gh release upload "v$V" -R "$R" dist-app/WorldInPay-Support-mac-apple-silicon.dmg dist-app/WorldInPay-Support-mac-intel.dmg --clobber
+  apk:
+    # the Android app is a shell around the panel: copy the newest APK forward so the download link keeps working
+    needs: [check, windows]
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - run: |
+          V="${{ needs.check.outputs.version }}"
+          R="$GITHUB_REPOSITORY"
+          for tag in $(gh release list -R "$R" --limit 30 --json tagName --jq '.[].tagName'); do
+            if gh release download "$tag" -R "$R" -p WorldInPay-Support.apk -O WorldInPay-Support.apk 2>/dev/null; then echo "APK from $tag"; break; fi
+          done
+          [ -f WorldInPay-Support.apk ] && gh release upload "v$V" -R "$R" WorldInPay-Support.apk --clobber || echo "no APK found"
