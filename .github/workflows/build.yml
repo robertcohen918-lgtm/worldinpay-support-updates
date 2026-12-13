@@ -26,8 +26,11 @@ jobs:
           if [ -z "$GH_TOKEN" ]; then echo "::error::Add the SOURCE_TOKEN secret first"; exit 1; fi
           V=$(gh api "repos/$SOURCE_REPO/contents/package.json" --jq '.content' | base64 -d | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
           echo "version=$V" >> $GITHUB_OUTPUT
-          if GH_TOKEN="$OWN_TOKEN" gh release view "v$V" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -q 'Setup-'; then
+          A=$(GH_TOKEN="$OWN_TOKEN" gh release view "v$V" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          if echo "$A" | grep -q 'Setup-' && echo "$A" | grep -q 'mac-apple-silicon.dmg'; then
             echo "build=false" >> $GITHUB_OUTPUT; echo "v$V is already built"
+            # a complete release left as a draft (an interrupted run): publish it now
+            if [ "$(GH_TOKEN="$OWN_TOKEN" gh release view "v$V" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "true" ]; then GH_TOKEN="$OWN_TOKEN" gh release edit "v$V" -R "$GITHUB_REPOSITORY" --draft=false --latest; fi
           else
             echo "build=true" >> $GITHUB_OUTPUT; echo "v$V will be built"
           fi
@@ -49,7 +52,7 @@ jobs:
         run: |
           V="${{ needs.check.outputs.version }}"
           R="$GITHUB_REPOSITORY"
-          gh release view "v$V" -R "$R" >/dev/null 2>&1 || gh release create "v$V" -R "$R" --latest --title "BotMaster $V" --notes "Download the installer for your device and open it. Installed apps update themselves."
+          gh release view "v$V" -R "$R" >/dev/null 2>&1 || gh release create "v$V" -R "$R" --draft --title "BotMaster $V" --notes "Download the installer for your device and open it. Installed apps update themselves."
           cp "dist-app/WorldInPay-Support-Setup-$V.exe" dist-app/WorldInPay-Support-Setup.exe
           gh release upload "v$V" -R "$R" "dist-app/WorldInPay-Support-Setup-$V.exe" "dist-app/WorldInPay-Support-Setup-$V.exe.blockmap" dist-app/latest.yml dist-app/WorldInPay-Support-Setup.exe --clobber
   mac:
@@ -87,3 +90,15 @@ jobs:
             if gh release download "$tag" -R "$R" -p WorldInPay-Support.apk -O WorldInPay-Support.apk 2>/dev/null; then echo "APK from $tag"; break; fi
           done
           [ -f WorldInPay-Support.apk ] && gh release upload "v$V" -R "$R" WorldInPay-Support.apk --clobber || echo "no APK found"
+  publish:
+    # only when Windows, Mac and Android are all uploaded does the new version go live
+    needs: [check, windows, mac, apk]
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          V=${{ needs.check.outputs.version }}; R=$GITHUB_REPOSITORY
+          A=$(gh release view "v$V" -R "$R" --json assets --jq '.assets[].name')
+          for f in "Setup-$V.exe" latest.yml mac-apple-silicon.dmg mac-intel.dmg WorldInPay-Support.apk; do echo "$A" | grep -q "$f" || { echo "::error::missing $f"; exit 1; }; done
+          gh release edit "v$V" -R "$R" --draft=false --latest
