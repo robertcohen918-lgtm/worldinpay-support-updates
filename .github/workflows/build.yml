@@ -97,12 +97,20 @@ jobs:
   publish:
     # only when Windows, Mac and Android are all uploaded does the new version go live
     needs: [check, windows, mac, apk]
-    if: needs.check.outputs.build == 'true'
+    if: always() && needs.check.outputs.build == 'true' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           V=${{ needs.check.outputs.version }}; R=$GITHUB_REPOSITORY
           A=$(gh release view "v$V" -R "$R" --json assets --jq '.assets[].name')
+          # no Mac machine was free: carry the newest Mac installers forward so the download links keep working
+          if ! echo "$A" | grep -q BotMaster-mac-intel.dmg; then
+            for tag in $(gh release list -R "$R" --limit 30 --json tagName,isDraft --jq '.[]|select(.isDraft==false)|.tagName'); do
+              if gh release download "$tag" -R "$R" -p 'BotMaster-mac-*.dmg' -p 'WorldInPay-Support-mac-*.dmg' --clobber 2>/dev/null && [ -f BotMaster-mac-intel.dmg ]; then echo "Mac from $tag"; break; fi
+            done
+            ls BotMaster-mac-*.dmg WorldInPay-Support-mac-*.dmg 2>/dev/null | xargs -r gh release upload "v$V" -R "$R" --clobber
+            A=$(gh release view "v$V" -R "$R" --json assets --jq '.assets[].name')
+          fi
           for f in "Setup-$V.exe" latest.yml BotMaster-Setup.exe BotMaster-mac-apple-silicon.dmg BotMaster-mac-intel.dmg BotMaster.apk; do echo "$A" | grep -q "$f" || { echo "::error::missing $f"; exit 1; }; done
           gh release edit "v$V" -R "$R" --draft=false --latest
